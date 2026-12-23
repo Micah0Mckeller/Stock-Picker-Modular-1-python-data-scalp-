@@ -1,0 +1,9 @@
+.env
+stock_analysis/.env
+*.py[cod]
+__pycache__/
+.venv/
+venv/
+stock_analysis/logs/
+stock_analysis/data/failed_*_tickers.txt
+stock_analysis/data/failed_*.txt

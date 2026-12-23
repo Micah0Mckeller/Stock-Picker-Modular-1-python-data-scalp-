@@ -1,0 +1,33 @@
+services:
+
+  stock-picker:
+
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    image: stock-picker:1.0
+
+    container_name: stock-picker
+
+    restart: unless-stopped
+
+    environment:
+      TZ: America/New_York
+
+    env_file:
+      - .env
+
+    volumes:
+      - ./stock_analysis/logs:/app/stock_analysis/logs
+      - ./stock_analysis/data:/app/stock_analysis/data
+
+    stop_grace_period: 60s
+
+    init: true
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

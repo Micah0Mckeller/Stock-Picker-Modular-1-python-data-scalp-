@@ -1,0 +1,10 @@
+yfinance
+pandas
+numpy
+psycopg[binary]
+python-dotenv
+APScheduler>=3.10,<4
+pandas-market-calendars
+scikit-learn
+joblib
+requests
