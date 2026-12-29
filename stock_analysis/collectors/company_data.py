@@ -6,7 +6,7 @@ import threading
 import time
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, date, time as dt_time, timedelta, timezone
+from datetime import datetime, date, time as dt_time, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -44,7 +44,6 @@ VALID_MODES = (
     "financials"
 )
 
-# Shared within this Python process.
 STOP_EVENT = threading.Event()
 
 
@@ -96,12 +95,10 @@ class CollectionStopped(CollectionError):
 # ============================================================
 
 def clean_number(value):
-
     if value is None:
         return None
 
     try:
-
         if pd.isna(value):
             return None
 
@@ -117,7 +114,6 @@ def clean_number(value):
 
 
 def clean_integer(value):
-
     number = clean_number(value)
 
     if number is None:
@@ -127,7 +123,6 @@ def clean_integer(value):
 
 
 def clean_text(value):
-
     if value is None:
         return None
 
@@ -137,7 +132,6 @@ def clean_text(value):
 
 
 def safe_divide(numerator, denominator):
-
     numerator = clean_number(numerator)
     denominator = clean_number(denominator)
 
@@ -151,7 +145,6 @@ def safe_divide(numerator, denominator):
 
 
 def statement_value(statement, row_name, column):
-
     if not isinstance(statement, pd.DataFrame):
         return None
 
@@ -174,7 +167,6 @@ def statement_value(statement, row_name, column):
 # ============================================================
 
 def is_rate_limit_error(error):
-
     message = str(error).lower()
 
     indicators = (
@@ -194,29 +186,22 @@ def is_rate_limit_error(error):
 
 
 def safe_fetch(stock, attribute, ticker):
-
     if STOP_EVENT.is_set():
-        raise CollectionStopped(
-            "Collection stopped"
-        )
+        raise CollectionStopped("Collection stopped")
 
     try:
-
         value = getattr(stock, attribute)
 
         if value is None:
             return None
 
-        if isinstance(value, pd.DataFrame):
-            if value.empty:
-                return None
+        if isinstance(value, pd.DataFrame) and value.empty:
+            return None
 
         return value
 
     except Exception as error:
-
         if is_rate_limit_error(error):
-
             STOP_EVENT.set()
 
             raise RateLimitError(
@@ -238,41 +223,28 @@ def safe_fetch(stock, attribute, ticker):
 # ============================================================
 
 def recover_stale_running(mode):
-
     query = """
         UPDATE collection_status
-
         SET
             status = 'failed',
-
-            last_error =
-                'Recovered interrupted collection',
-
+            last_error = 'Recovered interrupted collection',
             next_retry_at = CURRENT_TIMESTAMP,
-
             updated_at = CURRENT_TIMESTAMP
-
         WHERE collection_mode = %s
-
           AND status = 'running'
-
           AND last_attempt_at <
               CURRENT_TIMESTAMP - (%s * INTERVAL '1 minute')
     """
 
     with get_connection() as conn:
-
         with conn.cursor() as cursor:
-
             cursor.execute(
                 query,
                 (mode, STALE_RUNNING_MINUTES)
             )
-
             recovered = cursor.rowcount
 
     if recovered:
-
         logger.info(
             "Recovered %s interrupted records",
             recovered
@@ -280,27 +252,18 @@ def recover_stale_running(mode):
 
 
 def load_pending_tickers(mode, limit=None, refresh=False):
-
-    # Only select records eligible for collection.
-    # Successful records are included only with --refresh.
-
     query = """
         SELECT ticker
-
         FROM collection_status
-
         WHERE collection_mode = %s
-
           AND (
               status IN ('pending', 'failed', 'rate_limited')
               OR (%s AND status = 'success')
           )
-
           AND (
               next_retry_at IS NULL
               OR next_retry_at <= CURRENT_TIMESTAMP
           )
-
         ORDER BY
             last_attempt_at NULLS FIRST,
             ticker
@@ -309,57 +272,63 @@ def load_pending_tickers(mode, limit=None, refresh=False):
     params = [mode, refresh]
 
     if limit is not None:
-
         query += " LIMIT %s"
-
         params.append(limit)
 
     with get_connection() as conn:
-
         with conn.cursor() as cursor:
-
-            cursor.execute(
-                query,
-                params
-            )
-
+            cursor.execute(query, params)
             rows = cursor.fetchall()
 
     return [row[0] for row in rows]
 
 
-def mark_running(ticker, mode):
+def validate_ticker(ticker, mode):
+    """
+    Verify that a manually requested ticker exists
+    and has a collection_status record for this mode.
+    """
+    query = """
+        SELECT EXISTS (
+            SELECT 1
+            FROM current_market_data AS m
+            JOIN collection_status AS s
+                ON m.ticker = s.ticker
+            WHERE m.ticker = %s
+              AND s.collection_mode = %s
+        )
+    """
 
+    with get_connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(query, (ticker, mode))
+            return cursor.fetchone()[0]
+
+
+def mark_running(ticker, mode):
     query = """
         UPDATE collection_status
-
         SET
             status = 'running',
-
             last_attempt_at = CURRENT_TIMESTAMP,
-
             attempt_count = attempt_count + 1,
-
             last_error = NULL,
-
             updated_at = CURRENT_TIMESTAMP
-
         WHERE ticker = %s
           AND collection_mode = %s
     """
 
     with get_connection() as conn:
-
         with conn.cursor() as cursor:
+            cursor.execute(query, (ticker, mode))
 
-            cursor.execute(
-                query,
-                (ticker, mode)
-            )
+            if cursor.rowcount != 1:
+                raise CollectionError(
+                    f"Missing collection status for {ticker}"
+                )
 
 
 def mark_failure(ticker, mode, error, rate_limited=False):
-
     cooldown = (
         RATE_LIMIT_COOLDOWN_MINUTES
         if rate_limited
@@ -374,25 +343,18 @@ def mark_failure(ticker, mode, error, rate_limited=False):
 
     query = """
         UPDATE collection_status
-
         SET
             status = %s,
-
             last_error = %s,
-
             next_retry_at =
                 CURRENT_TIMESTAMP + (%s * INTERVAL '1 minute'),
-
             updated_at = CURRENT_TIMESTAMP
-
         WHERE ticker = %s
           AND collection_mode = %s
     """
 
     with get_connection() as conn:
-
         with conn.cursor() as cursor:
-
             cursor.execute(
                 query,
                 (
@@ -410,40 +372,29 @@ def mark_failure(ticker, mode, error, rate_limited=False):
 # ============================================================
 
 def collect_basic(ticker):
-
     stock = yf.Ticker(ticker)
 
-    info = safe_fetch(
-        stock,
-        "info",
-        ticker
-    )
+    info = safe_fetch(stock, "info", ticker)
 
     if not isinstance(info, dict) or not info:
-
         raise CollectionError(
             "Company information unavailable"
         )
 
+    company_name = clean_text(
+        info.get("longName")
+    ) or clean_text(
+        info.get("shortName")
+    )
+
     record = {
-
         "ticker": ticker,
+        "company_name": company_name,
 
-        "sector": clean_text(
-            info.get("sector")
-        ),
-
-        "industry": clean_text(
-            info.get("industry")
-        ),
-
-        "country": clean_text(
-            info.get("country")
-        ),
-
-        "website": clean_text(
-            info.get("website")
-        ),
+        "sector": clean_text(info.get("sector")),
+        "industry": clean_text(info.get("industry")),
+        "country": clean_text(info.get("country")),
+        "website": clean_text(info.get("website")),
 
         "employee_count": clean_integer(
             info.get("fullTimeEmployees")
@@ -514,7 +465,6 @@ def collect_basic(ticker):
 # ============================================================
 
 def get_estimate_row(data, period="0q"):
-
     if not isinstance(data, pd.DataFrame):
         return {}
 
@@ -525,7 +475,6 @@ def get_estimate_row(data, period="0q"):
 
 
 def parse_earnings_date(calendar):
-
     if not isinstance(calendar, dict):
         return None
 
@@ -535,31 +484,17 @@ def parse_earnings_date(calendar):
         return None
 
     if isinstance(earnings, (list, tuple)):
-
-        earnings = (
-            earnings[0]
-            if earnings
-            else None
-        )
+        earnings = earnings[0] if earnings else None
 
     if earnings is None:
         return None
 
     if isinstance(earnings, datetime):
-
         if earnings.tzinfo is None:
-
-            earnings = earnings.replace(
-                tzinfo=EASTERN
-            )
-
+            earnings = earnings.replace(tzinfo=EASTERN)
         return earnings
 
     if isinstance(earnings, date):
-
-        # Date-only placeholder.
-        # This is NOT a confirmed release time.
-
         return datetime.combine(
             earnings,
             dt_time.min,
@@ -570,44 +505,22 @@ def parse_earnings_date(calendar):
 
 
 def collect_earnings(ticker):
-
     stock = yf.Ticker(ticker)
 
-    calendar = safe_fetch(
-        stock,
-        "calendar",
-        ticker
-    )
-
+    calendar = safe_fetch(stock, "calendar", ticker)
     earnings_estimates = safe_fetch(
-        stock,
-        "earnings_estimate",
-        ticker
+        stock, "earnings_estimate", ticker
     )
-
     revenue_estimates = safe_fetch(
-        stock,
-        "revenue_estimate",
-        ticker
+        stock, "revenue_estimate", ticker
     )
-
     eps_revisions = safe_fetch(
-        stock,
-        "eps_revisions",
-        ticker
+        stock, "eps_revisions", ticker
     )
 
-    eps_row = get_estimate_row(
-        earnings_estimates
-    )
-
-    revenue_row = get_estimate_row(
-        revenue_estimates
-    )
-
-    revision_row = get_estimate_row(
-        eps_revisions
-    )
+    eps_row = get_estimate_row(earnings_estimates)
+    revenue_row = get_estimate_row(revenue_estimates)
+    revision_row = get_estimate_row(eps_revisions)
 
     if (
         not calendar
@@ -615,34 +528,22 @@ def collect_earnings(ticker):
         and not revenue_row
         and not revision_row
     ):
-
         raise CollectionError(
             "No earnings information available"
         )
 
-    record = {
-
+    return {
         "ticker": ticker,
-
-        "next_earnings_date":
-            parse_earnings_date(calendar),
+        "next_earnings_date": parse_earnings_date(calendar),
 
         "earnings_date_is_estimate":
             calendar.get("Is Earnings Date Estimate")
             if isinstance(calendar, dict)
             else None,
 
-        "estimated_eps": clean_number(
-            eps_row.get("avg")
-        ),
-
-        "estimated_eps_low": clean_number(
-            eps_row.get("low")
-        ),
-
-        "estimated_eps_high": clean_number(
-            eps_row.get("high")
-        ),
+        "estimated_eps": clean_number(eps_row.get("avg")),
+        "estimated_eps_low": clean_number(eps_row.get("low")),
+        "estimated_eps_high": clean_number(eps_row.get("high")),
 
         "eps_analyst_count": clean_integer(
             eps_row.get("numberOfAnalysts")
@@ -687,15 +588,12 @@ def collect_earnings(ticker):
             datetime.now(timezone.utc)
     }
 
-    return record
-
 
 # ============================================================
 # QUARTERLY FINANCIAL DATA
 # ============================================================
 
 def collect_financials(ticker):
-
     stock = yf.Ticker(ticker)
 
     statement = safe_fetch(
@@ -704,90 +602,60 @@ def collect_financials(ticker):
         ticker
     )
 
-    if not isinstance(statement, pd.DataFrame):
-
+    if not isinstance(statement, pd.DataFrame) or statement.empty:
         raise CollectionError(
             "Quarterly income statement unavailable"
         )
 
-    if statement.empty:
-
-        raise CollectionError(
-            "Quarterly income statement empty"
-        )
-
-    latest_quarter = max(
-        statement.columns
-    )
+    latest_quarter = max(statement.columns)
 
     quarterly_revenue = statement_value(
-        statement,
-        "Total Revenue",
-        latest_quarter
+        statement, "Total Revenue", latest_quarter
     )
 
     quarterly_net_income = statement_value(
-        statement,
-        "Net Income",
-        latest_quarter
+        statement, "Net Income", latest_quarter
     )
 
     gross_profit = statement_value(
-        statement,
-        "Gross Profit",
-        latest_quarter
+        statement, "Gross Profit", latest_quarter
     )
 
     operating_income = statement_value(
-        statement,
-        "Operating Income",
-        latest_quarter
+        statement, "Operating Income", latest_quarter
     )
 
     if (
         quarterly_revenue is None
         and quarterly_net_income is None
     ):
-
         raise CollectionError(
             "Quarterly financial values unavailable"
         )
 
-    record = {
-
+    return {
         "ticker": ticker,
+        "quarterly_revenue": quarterly_revenue,
+        "quarterly_net_income": quarterly_net_income,
 
-        "quarterly_revenue":
-            quarterly_revenue,
-
-        "quarterly_net_income":
+        "quarterly_profit_margin": safe_divide(
             quarterly_net_income,
+            quarterly_revenue
+        ),
 
-        "quarterly_profit_margin":
-            safe_divide(
-                quarterly_net_income,
-                quarterly_revenue
-            ),
+        "gross_profit_margin": safe_divide(
+            gross_profit,
+            quarterly_revenue
+        ),
 
-        "gross_profit_margin":
-            safe_divide(
-                gross_profit,
-                quarterly_revenue
-            ),
-
-        "operating_profit_margin":
-            safe_divide(
-                operating_income,
-                quarterly_revenue
-            ),
+        "operating_profit_margin": safe_divide(
+            operating_income,
+            quarterly_revenue
+        ),
 
         "financial_data_as_of":
-            pd.Timestamp(
-                latest_quarter
-            ).date()
+            pd.Timestamp(latest_quarter).date()
     }
-
-    return record
 
 
 # ============================================================
@@ -795,7 +663,6 @@ def collect_financials(ticker):
 # ============================================================
 
 MODE_COLUMNS = {
-
     "basic": [
         "sector",
         "industry",
@@ -852,23 +719,19 @@ MODE_COLUMNS = {
 # ============================================================
 
 def save_company_record(record, mode):
-
     ticker = record["ticker"]
+    company_name = record.get("company_name")
 
     columns = MODE_COLUMNS[mode]
-
     insert_columns = ["ticker"] + columns
 
-    column_names = ", ".join(
-        insert_columns
-    )
+    column_names = ", ".join(insert_columns)
 
     placeholders = ", ".join(
         f"%({column})s"
         for column in insert_columns
     )
 
-    # Preserve existing values when incoming values are NULL.
     updates = ",\n".join(
         f"""
         {column} = COALESCE(
@@ -884,46 +747,53 @@ def save_company_record(record, mode):
             {column_names},
             updated_at
         )
-
         VALUES (
             {placeholders},
             CURRENT_TIMESTAMP
         )
-
         ON CONFLICT (ticker)
-
         DO UPDATE SET
             {updates},
             updated_at = CURRENT_TIMESTAMP
     """
 
+    name_query = """
+        UPDATE current_market_data
+        SET company_name = %s
+        WHERE ticker = %s
+          AND (
+              company_name IS NULL
+              OR TRIM(company_name) = ''
+              OR company_name = ticker
+          )
+    """
+
     status_query = """
         UPDATE collection_status
-
         SET
             status = 'success',
-
             last_success_at = CURRENT_TIMESTAMP,
-
             next_retry_at = NULL,
-
             last_error = NULL,
-
             updated_at = CURRENT_TIMESTAMP
-
         WHERE ticker = %s
           AND collection_mode = %s
     """
 
-    # Both updates commit together.
     with get_connection() as conn:
-
         with conn.cursor() as cursor:
 
-            cursor.execute(
-                query,
-                record
-            )
+            cursor.execute(query, record)
+
+            if (
+                mode == "basic"
+                and company_name
+                and company_name.strip().upper() != ticker.upper()
+            ):
+                cursor.execute(
+                    name_query,
+                    (company_name, ticker)
+                )
 
             cursor.execute(
                 status_query,
@@ -941,12 +811,10 @@ def save_company_record(record, mode):
 # ============================================================
 
 def process_ticker(ticker, mode):
-
     if STOP_EVENT.is_set():
         return ticker, "stopped"
 
     try:
-
         mark_running(ticker, mode)
 
         if STOP_EVENT.is_set():
@@ -955,27 +823,20 @@ def process_ticker(ticker, mode):
             )
 
         if mode == "basic":
-
             record = collect_basic(ticker)
 
         elif mode == "earnings":
-
             record = collect_earnings(ticker)
 
         elif mode == "financials":
-
             record = collect_financials(ticker)
 
         else:
-
             raise ValueError(
                 f"Unsupported mode: {mode}"
             )
 
-        save_company_record(
-            record,
-            mode
-        )
+        save_company_record(record, mode)
 
         logger.info(
             "%s | %s | SUCCESS",
@@ -986,7 +847,6 @@ def process_ticker(ticker, mode):
         return ticker, "success"
 
     except RateLimitError as error:
-
         STOP_EVENT.set()
 
         mark_failure(
@@ -996,25 +856,14 @@ def process_ticker(ticker, mode):
             rate_limited=True
         )
 
-        logger.error(
-            "%s | RATE LIMITED",
-            ticker
-        )
-
+        logger.error("%s | RATE LIMITED", ticker)
         return ticker, "rate_limited"
 
     except CollectionStopped:
-
-        # Leave as running for recovery.
         return ticker, "stopped"
 
     except Exception as error:
-
-        mark_failure(
-            ticker,
-            mode,
-            error
-        )
+        mark_failure(ticker, mode, error)
 
         logger.error(
             "%s | FAILED | %s",
@@ -1030,7 +879,6 @@ def process_ticker(ticker, mode):
 # ============================================================
 
 def process_batch(tickers, mode):
-
     results = {
         "success": 0,
         "failed": 0,
@@ -1052,27 +900,21 @@ def process_batch(tickers, mode):
         }
 
         for future in as_completed(futures):
-
             ticker = futures[future]
 
             try:
-
                 _, status = future.result()
-
                 results[status] += 1
 
             except Exception as error:
-
                 logger.error(
                     "%s: Unexpected worker error: %s",
                     ticker,
                     error
                 )
-
                 results["failed"] += 1
 
             if STOP_EVENT.is_set():
-
                 for pending_future in futures:
                     pending_future.cancel()
 
@@ -1084,7 +926,6 @@ def process_batch(tickers, mode):
 # ============================================================
 
 def main():
-
     parser = argparse.ArgumentParser(
         description="Collect Yahoo Finance company data"
     )
@@ -1093,6 +934,12 @@ def main():
         "--mode",
         choices=VALID_MODES,
         required=True
+    )
+
+    parser.add_argument(
+        "--ticker",
+        type=str,
+        help="Collect one specific ticker"
     )
 
     parser.add_argument(
@@ -1117,11 +964,7 @@ def main():
 
     mode = args.mode
 
-    limit = (
-        None
-        if args.limit == 0
-        else args.limit
-    )
+    limit = None if args.limit == 0 else args.limit
 
     start_time = time.time()
 
@@ -1130,21 +973,34 @@ def main():
         mode
     )
 
-    recover_stale_running(mode)
+    if args.ticker:
+        ticker = args.ticker.strip().upper()
 
-    tickers = load_pending_tickers(
-        mode,
-        limit,
-        args.refresh
-    )
+        if not ticker:
+            parser.error("--ticker cannot be empty")
+
+        if not validate_ticker(ticker, mode):
+            parser.error(
+                f"{ticker} is missing from the ticker registry "
+                f"or collection_status for mode {mode}"
+            )
+
+        tickers = [ticker]
+
+    else:
+        recover_stale_running(mode)
+
+        tickers = load_pending_tickers(
+            mode,
+            limit,
+            args.refresh
+        )
 
     if not tickers:
-
         logger.info(
             "No eligible stocks for %s",
             mode
         )
-
         return
 
     batches = [
@@ -1163,11 +1019,7 @@ def main():
         "stopped": 0
     }
 
-    for index, batch in enumerate(
-        batches,
-        start=1
-    ):
-
+    for index, batch in enumerate(batches, start=1):
         if STOP_EVENT.is_set():
             break
 
@@ -1180,10 +1032,7 @@ def main():
 
         batch_start = time.time()
 
-        results = process_batch(
-            batch,
-            mode
-        )
+        results = process_batch(batch, mode)
 
         for status, count in results.items():
             totals[status] += count
@@ -1195,18 +1044,13 @@ def main():
         )
 
         if STOP_EVENT.is_set():
-
             logger.warning(
-                "Rate limit detected. "
-                "Stopping further collection."
+                "Rate limit detected. Stopping further collection."
             )
-
             break
 
         if index < len(batches):
-
             delay = BATCH_DELAY + random.uniform(0, 3)
-
             time.sleep(delay)
 
     elapsed = time.time() - start_time
@@ -1224,12 +1068,10 @@ def main():
     print(f"Execution time: {elapsed:.2f} seconds")
 
     if STOP_EVENT.is_set():
-
         print(
             "\nCollection stopped because Yahoo Finance "
             "rate limiting was detected."
         )
-
         print(
             "Completed records are preserved in PostgreSQL."
         )
